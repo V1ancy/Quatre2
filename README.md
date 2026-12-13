@@ -7,12 +7,13 @@ Kotlin pur, aucune dépendance (pas d'AndroidX) : Android 10 minimum (API 29).
 
 Le dépôt contient `.github/workflows/build-apk.yml` : à chaque push sur `main`, GitHub compile l'APK
 et le publie dans l'onglet **Releases** du dépôt. Depuis le téléphone, ouvre
-`https://github.com/V1ancy/quatre2/releases/latest`, télécharge `Quatre-N.apk` et installe-le
+`https://github.com/V1ancy/Quatre2/releases/latest`, télécharge `Quatre-N.apk` et installe-le
 (Android demandera d'autoriser l'installation depuis le navigateur). Pour relancer un build à la main :
 onglet **Actions → Build APK → Run workflow**.
 
-Tous les APK sont signés avec la clé `app/quatre.keystore` incluse dans le projet, donc chaque nouveau build
-s'installe par-dessus le précédent sans perdre tes projets. Cette clé est publique dans le dépôt : garde-le **privé**.
+Tous les APK sont signés avec la même clé (`app/quatre.p12`, chiffrée), donc chaque nouveau build
+s'installe par-dessus le précédent sans perdre tes projets. Son mot de passe n'est pas dans le dépôt : le build
+le lit dans le secret GitHub `QUATRE_SIGN_PASSWORD` (Settings → Secrets and variables → Actions).
 
 ## Compiler sur ordinateur
 
