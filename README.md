@@ -11,9 +11,8 @@ et le publie dans l'onglet **Releases** du dépôt. Depuis le téléphone, ouvre
 (Android demandera d'autoriser l'installation depuis le navigateur). Pour relancer un build à la main :
 onglet **Actions → Build APK → Run workflow**.
 
-Tous les APK sont signés avec la même clé (`app/quatre.p12`, chiffrée), donc chaque nouveau build
-s'installe par-dessus le précédent sans perdre tes projets. Son mot de passe n'est pas dans le dépôt : le build
-le lit dans le secret GitHub `QUATRE_SIGN_PASSWORD` (Settings → Secrets and variables → Actions).
+Tous les APK sont signés avec la même clé (`app/quatre.p12`, mot de passe dans `app/build.gradle.kts`), donc chaque
+nouveau build s'installe par-dessus le précédent sans perdre tes projets. N'installe Quatre que depuis la page Releases.
 
 ## Compiler sur ordinateur
 

@@ -16,11 +16,10 @@ android {
     }
 
     // Clé de signature fixe, pour que chaque APK puisse mettre à jour le précédent.
-    // app/quatre.p12 est chiffré (AES-256) ; son mot de passe n'est PAS dans le dépôt :
-    // sur GitHub il vient du secret QUATRE_SIGN_PASSWORD, en local de la variable d'environnement du même nom.
+    // Clé et mot de passe sont publics dans ce dépôt (choix assumé : app perso, installée seulement depuis ses Releases).
     val ks = file("quatre.p12")
-    val signPw: String? = System.getenv("QUATRE_SIGN_PASSWORD")
-    val hasKey = ks.exists() && !signPw.isNullOrEmpty()
+    val signPw = "quatre-sideload"
+    val hasKey = ks.exists()
     signingConfigs {
         if (hasKey) create("sideload") {
             storeFile = ks

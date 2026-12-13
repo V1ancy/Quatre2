@@ -28,11 +28,7 @@ jobs:
           gradle-version: "8.9"
 
       - name: Build
-        env:
-          QUATRE_SIGN_PASSWORD: ${{ secrets.QUATRE_SIGN_PASSWORD }}
-        run: |
-          if [ -z "$QUATRE_SIGN_PASSWORD" ]; then echo "::error::Ajoute le secret QUATRE_SIGN_PASSWORD (Settings → Secrets and variables → Actions)"; exit 1; fi
-          gradle :app:assembleRelease --stacktrace
+        run: gradle :app:assembleRelease --stacktrace
 
       - name: Rename APK
         run: cp app/build/outputs/apk/release/app-release.apk Quatre-${{ github.run_number }}.apk
