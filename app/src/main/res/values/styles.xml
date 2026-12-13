@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Thème clair : blanc, noir, orange ; typo Space Mono partout (y compris dialogues) -->
+    <style name="Quatre" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:colorAccent">#FF5A1F</item>
+        <item name="android:colorPrimary">#111111</item>
+        <item name="android:colorPrimaryDark">#ECEBE7</item>
+        <item name="android:windowBackground">#ECEBE7</item>
+        <item name="android:statusBarColor">#ECEBE7</item>
+        <item name="android:navigationBarColor">#ECEBE7</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:fontFamily">@font/spacemono</item>
+        <item name="android:textColorPrimary">#111111</item>
+        <item name="android:textColorSecondary">#77756F</item>
+        <item name="android:alertDialogTheme">@style/Quatre.Dialog</item>
+    </style>
+    <style name="Quatre.Dialog" parent="@android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:colorAccent">#FF5A1F</item>
+        <item name="android:fontFamily">@font/spacemono</item>
+        <item name="android:windowBackground">@drawable/dialog_bg</item>
+    </style>
+</resources>
