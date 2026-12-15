@@ -162,6 +162,12 @@ class Engine(val sampleRate: Int, private val blockFrames: Int, private val unpr
     @Volatile var resample = false            // enregistre le master au lieu de l'entrée
     @Volatile var monitorInput = false
     @Volatile var latencyFrames = 0
+    /** Retard du tampon d'entrée (réserve anti-clics), ajouté à la compensation des prises. */
+    @Volatile var inputDelayFrames = 0
+        private set
+    /** Nombre de fois où l'entrée s'est trouvée à sec (chaque fois, la réserve grandit). */
+    @Volatile var inputGlitches = 0
+        private set
 
     @Volatile var loopOn = false
     @Volatile var loopStart = 0L
@@ -306,7 +312,8 @@ class Engine(val sampleRate: Int, private val blockFrames: Int, private val unpr
                             .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
                             .setChannelMask(mask).build()
                     )
-                    .setBufferSizeInBytes(max(min, blockFrames * 4 * 2 * 4))
+                    // tampon large : les cartes USB livrent par paquets ; un tampon trop court déborde = clics
+                    .setBufferSizeInBytes(max(min * 2, (sampleRate / 8) * 2 * 4))
                     .build()
                 if (rec.state == AudioRecord.STATE_INITIALIZED) {
                     preferredInput?.let { rec.setPreferredDevice(it) }
@@ -352,6 +359,16 @@ class Engine(val sampleRate: Int, private val blockFrames: Int, private val unpr
         val fifoCap = sampleRate * 2
         val fifo = FloatArray(fifoCap * 2)
         var fifoRead = 0; var fifoCount = 0
+        // Tampon d'entrée élastique : on attend d'avoir une réserve (inTarget) avant de lire, et on lit
+        // un tout petit peu plus vite ou plus lentement (±0,3 %, interpolé) pour la garder stable.
+        // Avant : lecture dès le 1er échantillon → trous remplis de zéros et excédent jeté = clics (surtout en USB).
+        var inTarget = blockFrames * 4
+        var inPrimed = false
+        var inFrac = 0.0
+        var inRatio = 1.0
+        var inErr = 0.0
+        var lastInL = 0f; var lastInR = 0f
+        var maxBurst = 0
         val inRaw = FloatArray(blockFrames * 8 * inCh)
         val out = FloatArray(blockFrames * 2)
 
@@ -403,7 +420,7 @@ class Engine(val sampleRate: Int, private val blockFrames: Int, private val unpr
                     idle = false
                     // vide ce qui s'est accumulé à l'entrée pendant la veille
                     if (rec != null) { while (rec.read(inRaw, 0, inRaw.size, AudioRecord.READ_NON_BLOCKING) > 0) {} }
-                    fifoRead = 0; fifoCount = 0
+                    fifoRead = 0; fifoCount = 0; inPrimed = false; inFrac = 0.0
                     track.play()
                     quietBlocks = 0
                     continue
@@ -420,9 +437,19 @@ class Engine(val sampleRate: Int, private val blockFrames: Int, private val unpr
                     fifo[w * 2] = l; fifo[w * 2 + 1] = r; fifoCount++
                     i += inCh
                 }
-                // borne la latence : on jette l'excédent
-                val maxKeep = blockFrames * 6
-                if (fifoCount > maxKeep) { val drop = fifoCount - maxKeep; fifoRead = (fifoRead + drop) % fifoCap; fifoCount -= drop }
+                // réserve = au moins 1,5 paquet de la carte (les cartes USB livrent souvent 5 à 20 ms d'un coup)
+                val burst = got / inCh
+                if (burst > maxBurst) {
+                    maxBurst = burst
+                    inTarget = max(inTarget, minOf(fifoCap / 4, burst * 3 / 2 + blockFrames))
+                }
+                if (!inPrimed && fifoCount >= inTarget) { inPrimed = true; inFrac = 0.0 }
+                // dérive d'horloge : on ajuste doucement la vitesse de lecture pour rester autour de la réserve
+                inErr += ((fifoCount - inTarget).toDouble() / inTarget - inErr) * 0.02
+                inRatio = 1.0 + (inErr * 0.004).coerceIn(-0.003, 0.003)
+                // gros excès (appli en pause, à-coup du système) : on se recale d'un coup, rare
+                if (fifoCount > inTarget * 4) { val drop = fifoCount - inTarget; fifoRead = (fifoRead + drop) % fifoCap; fifoCount -= drop }
+                inputDelayFrames = inTarget
             }
 
             val sk = seekTo
@@ -490,9 +517,19 @@ class Engine(val sampleRate: Int, private val blockFrames: Int, private val unpr
 
                 // entrée
                 var inL = 0f; var inR = 0f
-                if (fifoCount > 0) {
-                    inL = fifo[fifoRead * 2]; inR = fifo[fifoRead * 2 + 1]
-                    fifoRead = (fifoRead + 1) % fifoCap; fifoCount--
+                if (inPrimed && fifoCount >= 2) {
+                    val r1 = (fifoRead + 1) % fifoCap
+                    val f = inFrac.toFloat()
+                    inL = fifo[fifoRead * 2] + (fifo[r1 * 2] - fifo[fifoRead * 2]) * f
+                    inR = fifo[fifoRead * 2 + 1] + (fifo[r1 * 2 + 1] - fifo[fifoRead * 2 + 1]) * f
+                    inFrac += inRatio
+                    while (inFrac >= 1.0 && fifoCount > 1) { inFrac -= 1.0; fifoRead = (fifoRead + 1) % fifoCap; fifoCount-- }
+                    lastInL = inL; lastInR = inR
+                } else if (rec != null) {
+                    // à sec : on agrandit la réserve et on attend qu'elle se remplisse ; fondu au lieu d'un trou sec
+                    if (inPrimed) { inPrimed = false; inTarget = minOf(fifoCap / 4, inTarget + blockFrames * 2); inputGlitches++ }
+                    lastInL *= 0.995f; lastInR *= 0.995f
+                    inL = lastInL; inR = lastInR
                 }
                 val radioNow = radioOn
                 if (radioNow) {
@@ -654,7 +691,7 @@ class Engine(val sampleRate: Int, private val blockFrames: Int, private val unpr
     }
 
     private fun startTakes(p: Double, rate: Double) {
-        val comp = if (resample) 0 else latencyFrames
+        val comp = if (resample) 0 else latencyFrames + inputDelayFrames
         for (t in 0 until Tape.TRACKS) if (trackArmed[t]) liveTakes[t] = Take(t, p, rate, comp)
     }
 
