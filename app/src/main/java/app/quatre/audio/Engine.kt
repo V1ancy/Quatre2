@@ -168,6 +168,9 @@ class Engine(val sampleRate: Int, private val blockFrames: Int, private val unpr
     /** Nombre de fois où l'entrée s'est trouvée à sec (chaque fois, la réserve grandit). */
     @Volatile var inputGlitches = 0
         private set
+    /** Plus gros paquet livré par l'entrée (en échantillons), pour le diagnostic. */
+    @Volatile var inputBurstFrames = 0
+        private set
 
     @Volatile var loopOn = false
     @Volatile var loopStart = 0L
@@ -440,7 +443,7 @@ class Engine(val sampleRate: Int, private val blockFrames: Int, private val unpr
                 // réserve = au moins 1,5 paquet de la carte (les cartes USB livrent souvent 5 à 20 ms d'un coup)
                 val burst = got / inCh
                 if (burst > maxBurst) {
-                    maxBurst = burst
+                    maxBurst = burst; inputBurstFrames = burst
                     inTarget = max(inTarget, minOf(fifoCap / 4, burst * 3 / 2 + blockFrames))
                 }
                 if (!inPrimed && fifoCount >= inTarget) { inPrimed = true; inFrac = 0.0 }

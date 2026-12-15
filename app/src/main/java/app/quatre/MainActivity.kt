@@ -222,7 +222,16 @@ class MainActivity : Activity() {
             engine.capturingSystem -> captureIdx
             else -> engine.preferredInput?.let { p -> devs.indexOfFirst { it.id == p.id } + 1 } ?: 0
         }
-        AlertDialog.Builder(this).setTitle("Entrée audio")
+        // diagnostic de l'entrée active : fréquence, taille des paquets, réserve, trous
+        val sr = engine.sampleRate
+        val diag = if (engine.inputAvailable && !engine.radioOn)
+            "${"%.1f".format(sr / 1000.0)} kHz · paquets ${engine.inputBurstFrames * 1000 / sr} ms · réserve ${engine.inputDelayFrames * 1000 / sr} ms · trous ${engine.inputGlitches}"
+        else ""
+        val title = TextView(this).apply {
+            text = if (diag.isEmpty()) "Entrée audio" else "Entrée audio\n$diag"
+            setTextColor(Ui.TEXT); textSize = 15f; setPadding(dp(22), dp(18), dp(22), dp(6))
+        }
+        AlertDialog.Builder(this).setCustomTitle(title)
             .setSingleChoiceItems(labels.toTypedArray(), current) { dlg, i ->
                 dlg.dismiss()
                 if (i == radioIdx) { radioUi.openBrowser(); return@setSingleChoiceItems }
