@@ -51,6 +51,7 @@ import app.quatre.ui.PadWaveView
 import app.quatre.audio.Pad
 import app.quatre.audio.PerfFx
 import app.quatre.audio.Slicer
+import app.quatre.audio.NativeAudio
 import app.quatre.ui.RadioUi
 import app.quatre.ui.MixerView
 import app.quatre.ui.RoundToggle
@@ -144,6 +145,9 @@ class MainActivity : Activity() {
         }
 
         engine.onInputRouted = { runOnUiThread { refreshInputLabel() } }
+        engine.deviceResolver = { id -> am.getDevices(AudioManager.GET_DEVICES_INPUTS).firstOrNull { it.id == id } }
+        // flux natif perdu (carte débranchée, autre appli en exclusif…) : on relance, une fois, un peu plus tard
+        engine.onStreamLost = { window.decorView.postDelayed({ restartAudio() }, 400) }
         am.registerAudioDeviceCallback(deviceCallback, null)
 
         micGranted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -225,6 +229,9 @@ class MainActivity : Activity() {
         // diagnostic de l'entrée active : fréquence, taille des paquets, réserve, trous
         val sr = engine.sampleRate
         val diag = if (engine.inputAvailable && !engine.radioOn)
+            (if (engine.nativeIo) "Oboe" + (if (NativeAudio.info(NativeAudio.EXCLUSIVE) == 1) " exclusif" else " partagé") +
+                " · ${"%.1f".format(NativeAudio.info(NativeAudio.SAMPLE_RATE) / 1000.0)} kHz · rafale ${NativeAudio.info(NativeAudio.BURST)} · coupures ${NativeAudio.info(NativeAudio.UNDERRUNS)}\n"
+             else "Java · ") +
             "${"%.1f".format(sr / 1000.0)} kHz · paquets ${engine.inputBurstFrames * 1000 / sr} ms · réserve ${engine.inputDelayFrames * 1000 / sr} ms · trous ${engine.inputGlitches}"
         else ""
         val title = TextView(this).apply {

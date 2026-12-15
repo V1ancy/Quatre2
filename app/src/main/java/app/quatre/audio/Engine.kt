@@ -259,6 +259,13 @@ class Engine(val sampleRate: Int, private val blockFrames: Int, private val unpr
     @Volatile var activeInput: AudioDeviceInfo? = null
         private set
     @Volatile var onInputRouted: (() -> Unit)? = null
+    /** Retrouve un AudioDeviceInfo à partir de son id (fourni par l'activité). */
+    @Volatile var deviceResolver: ((Int) -> AudioDeviceInfo?)? = null
+    /** Le flux natif a été perdu (carte débranchée…) : l'activité relance l'audio. */
+    @Volatile var onStreamLost: (() -> Unit)? = null
+    /** true quand l'audio passe par Oboe / AAudio. */
+    @Volatile var nativeIo = false
+        private set
     /** Si non null : l'entrée est le son joué par les autres apps (capture de lecture Android 10+). */
     @Volatile var captureProjection: MediaProjection? = null
     val capturingSystem: Boolean get() = captureProjection != null
@@ -353,10 +360,19 @@ class Engine(val sampleRate: Int, private val blockFrames: Int, private val unpr
 
     private fun audioLoop(withInput: Boolean) {
         Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
-        val track = buildTrack()
-        val rec = if (withInput) buildRecorder() else null
-        inputAvailable = rec != null
-        val inCh = max(1, inputChannels)
+        // Chemin natif (Oboe / AAudio) si possible ; la capture du son des autres apps reste en Java.
+        var nativeCh = -1
+        val native = captureProjection == null && NativeAudio.available && run {
+            nativeCh = try { NativeAudio.open(sampleRate, withInput, preferredInput?.id ?: 0, unprocessedSource) } catch (_: Throwable) { -1 }
+            nativeCh >= 0 && (NativeAudio.start() || run { NativeAudio.close(); false })
+        }
+        nativeIo = native
+        val track: AudioTrack? = if (native) null else buildTrack()
+        val rec = if (native || !withInput) null else buildRecorder()
+        if (native) inputChannels = nativeCh
+        val hasInput = if (native) nativeCh > 0 else rec != null
+        inputAvailable = hasInput
+        val inCh = if (native) 2 else max(1, inputChannels)
 
         // FIFO d'entrée stéréo (absorbe les irrégularités entre AudioRecord et AudioTrack)
         val fifoCap = sampleRate * 2
@@ -377,15 +393,18 @@ class Engine(val sampleRate: Int, private val blockFrames: Int, private val unpr
 
 
         rec?.startRecording()
-        activeInput = rec?.routedDevice
+        activeInput = if (native) (if (hasInput) deviceResolver?.invoke(NativeAudio.info(NativeAudio.IN_DEVICE)) ?: preferredInput else null)
+                      else rec?.routedDevice
         onInputRouted?.invoke()
         // latence adaptative : on part bas, et on agrandit le tampon à chaque sous-alimentation
-        val cap = track.bufferCapacityInFrames
-        var bufFrames = minOf(cap, blockFrames * 3)
-        track.bufferSizeInFrames = bufFrames
-        var underruns = track.underrunCount
-        if (latencyFrames == 0) latencyFrames = bufFrames + blockFrames * 3
-        track.play()
+        val burst = if (native) max(32, NativeAudio.info(NativeAudio.BURST)) else blockFrames
+        val cap = if (native) 8192 else track!!.bufferCapacityInFrames
+        var bufFrames = if (native) blockFrames + burst * 2 else minOf(cap, blockFrames * 3)
+        var underruns: Int
+        if (native) { NativeAudio.setTarget(bufFrames); underruns = NativeAudio.info(NativeAudio.UNDERRUNS) }
+        else { track!!.bufferSizeInFrames = bufFrames; underruns = track.underrunCount }
+        if (latencyFrames == 0) latencyFrames = if (native) bufFrames + burst * 2 else bufFrames + blockFrames * 3
+        track?.play()
 
         var pos = position
         var rate = 0.0
@@ -418,20 +437,21 @@ class Engine(val sampleRate: Int, private val blockFrames: Int, private val unpr
             if (wantsIdle()) {
                 if (quietBlocks * blockFrames > sampleRate) {
                     idle = true
-                    track.pause(); track.flush()
+                    if (native) NativeAudio.pause() else { track!!.pause(); track.flush() }
                     while (running && wantsIdle() && seekTo.isNaN()) Thread.sleep(20)
                     idle = false
                     // vide ce qui s'est accumulé à l'entrée pendant la veille
                     if (rec != null) { while (rec.read(inRaw, 0, inRaw.size, AudioRecord.READ_NON_BLOCKING) > 0) {} }
                     fifoRead = 0; fifoCount = 0; inPrimed = false; inFrac = 0.0
-                    track.play()
+                    if (native) { if (!NativeAudio.start()) { onStreamLost?.invoke(); break } } else track!!.play()
                     quietBlocks = 0
                     continue
                 }
             } else quietBlocks = 0
             // --- entrée : on lit tout ce qui est dispo, sans bloquer
-            if (rec != null) {
-                val got = rec.read(inRaw, 0, inRaw.size, AudioRecord.READ_NON_BLOCKING)
+            if (hasInput) {
+                val got = if (native) NativeAudio.read(inRaw, inRaw.size / 2) * 2
+                          else rec!!.read(inRaw, 0, inRaw.size, AudioRecord.READ_NON_BLOCKING)
                 var i = 0
                 while (i + inCh - 1 < got) {
                     val l = inRaw[i]; val r = if (inCh == 2) inRaw[i + 1] else l
@@ -528,7 +548,7 @@ class Engine(val sampleRate: Int, private val blockFrames: Int, private val unpr
                     inFrac += inRatio
                     while (inFrac >= 1.0 && fifoCount > 1) { inFrac -= 1.0; fifoRead = (fifoRead + 1) % fifoCap; fifoCount-- }
                     lastInL = inL; lastInR = inR
-                } else if (rec != null) {
+                } else if (hasInput) {
                     // à sec : on agrandit la réserve et on attend qu'elle se remplisse ; fondu au lieu d'un trou sec
                     if (inPrimed) { inPrimed = false; inTarget = minOf(fifoCap / 4, inTarget + blockFrames * 2); inputGlitches++ }
                     lastInL *= 0.995f; lastInR *= 0.995f
@@ -670,13 +690,18 @@ class Engine(val sampleRate: Int, private val blockFrames: Int, private val unpr
             inputPeak = inPk; masterPeak = mPk
             position = pos
             currentRate = rate
-            track.write(out, 0, out.size, AudioTrack.WRITE_BLOCKING)
+            if (native) {
+                if (NativeAudio.write(out, blockFrames) < 0) { onStreamLost?.invoke(); break }
+            } else track!!.write(out, 0, out.size, AudioTrack.WRITE_BLOCKING)
             // compte les blocs silencieux (queues d'effets éteintes, plus rien en sortie)
             if (mPk < 1e-4f) quietBlocks++ else quietBlocks = 0
-            val u = track.underrunCount
+            val u = if (native) NativeAudio.info(NativeAudio.UNDERRUNS) else track!!.underrunCount
             if (u != underruns) {
                 underruns = u
-                if (bufFrames < cap) { bufFrames = minOf(cap, bufFrames + blockFrames); track.bufferSizeInFrames = bufFrames }
+                if (bufFrames < cap) {
+                    bufFrames = minOf(cap, bufFrames + if (native) burst else blockFrames)
+                    if (native) NativeAudio.setTarget(bufFrames) else track!!.bufferSizeInFrames = bufFrames
+                }
             }
         }
 
@@ -684,7 +709,9 @@ class Engine(val sampleRate: Int, private val blockFrames: Int, private val unpr
         activeInput = null
         try { rec?.stop() } catch (_: Exception) {}
         rec?.release()
-        track.stop(); track.release()
+        track?.stop(); track?.release()
+        if (native) NativeAudio.close()
+        nativeIo = false
     }
 
     private fun inputFor(t: Int, l: Float, r: Float): Float = when (trackInput[t]) {
