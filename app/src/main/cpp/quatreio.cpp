@@ -160,7 +160,15 @@ Java_app_quatre_audio_NativeAudio_open(JNIEnv*, jobject, jint sampleRate, jboole
             ->setInputPreset(unprocessed ? oboe::InputPreset::Unprocessed : oboe::InputPreset::VoiceRecognition)
             ->setBufferCapacityInFrames(burst * 16);
         if (inputDeviceId > 0) ib.setDeviceId(inputDeviceId);
-        if (ib.openStream(g->in) != oboe::Result::OK || !g->in) {
+        auto res = ib.openStream(g->in);
+        if (res != oboe::Result::OK || !g->in) {
+            // certains appareils USB refusent le mode rapide exclusif : second essai en mode ordinaire
+            LOG("entrée rapide refusée (%s), essai en mode partagé", oboe::convertToText(res));
+            g->in.reset();
+            ib.setSharingMode(oboe::SharingMode::Shared)->setPerformanceMode(oboe::PerformanceMode::None);
+            res = ib.openStream(g->in);
+        }
+        if (res != oboe::Result::OK || !g->in) {
             LOG("entrée impossible : sortie seule");
             g->in.reset();
         }

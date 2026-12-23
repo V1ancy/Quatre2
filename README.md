@@ -31,7 +31,7 @@ Le fichier sort dans `app/build/outputs/apk/debug/app-debug.apk`.
 Le manuel complet est dans l'app (menu ⋯ → Manuel, affiché aussi au premier lancement).
 
 **Entrée audio** : le bouton 🎙 en haut affiche l'entrée active (Micro, USB, Jack…). Touche-le pour choisir
-« Automatique » (USB si branché, sinon micro), une entrée précise, ou « Son du téléphone » pour capturer
+« Micro du téléphone », « USB » (forcé : ne repasse jamais sur le micro), un casque branché, ou « Son du téléphone » pour capturer
 ce que jouent les autres apps (Android 10+, autorisation de type capture d'écran ; certaines apps bloquent la capture). Brancher / débrancher une carte son est détecté en direct.
 
 **Arrangeur** (zone centrale) : la tête de lecture est fixe, la bande défile.

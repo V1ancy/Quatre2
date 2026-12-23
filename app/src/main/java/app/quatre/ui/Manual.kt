@@ -24,8 +24,9 @@ et en bas le <b>transport</b>, toujours visible.</p>
 
 <h3>1. Choisir l'entrée audio</h3>
 <p>Le petit bouton de source dans le bandeau (🎙, USB, 📻…) affiche l'entrée utilisée. Touche-le pour choisir :</p>
-<p>• <b>Automatique</b> : la carte son USB si elle est branchée, sinon le micro du téléphone.<br>
-• Une entrée précise : micro intégré, carte son USB, casque-micro filaire…<br>
+<p>• <b>Micro du téléphone</b> ou <b>USB</b> : l'entrée choisie est forcée et mémorisée. En USB, l'app ne repasse jamais sur le micro ;
+<b>USB ✕</b> = aucune entrée USB, et le haut du menu dit ce qu'Android voit sur le port.<br>
+• Casque-micro filaire ou Bluetooth, s'il est branché.<br>
 • <b>Son du téléphone</b> : enregistre ce que jouent les autres apps. Android demande l'autorisation
 (comme pour une capture d'écran) et une notification reste affichée pendant la capture. Certaines apps l'interdisent (silence).
 Respecte les droits des contenus que tu captures.</p>
@@ -36,7 +37,7 @@ glisse pour te promener, pince pour zoomer, touche un point pour l'écouter (les
 Une barre noire apparaît sous l'en-tête : nom de la station, ◀ ▶ pour passer à la suivante (avec un souffle de poste),
 ❚❚ pause (la station reste choisie, ▶ reprend en direct), ☆ favori, ✕ pour revenir au micro. La radio s'entend toujours ; arme une piste et ● l'enregistre (stéréo avec L / R).
 Flux MP3 / AAC (la grande majorité des stations) ; il faut une connexion internet.</p>
-<p>Brancher ou débrancher une carte son est détecté tout seul. Avec une carte à deux entrées,
+<p>En mode USB, une carte son branchée après coup est prise tout de suite. Avec une carte à deux entrées,
 chaque piste choisit la sienne avec <b>L / R / LR</b> dans l'onglet MIX.</p>
 
 <h3>2. Premier enregistrement</h3>

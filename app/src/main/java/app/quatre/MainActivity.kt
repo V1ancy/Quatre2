@@ -10,6 +10,8 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.hardware.usb.UsbConstants
+import android.hardware.usb.UsbManager
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
@@ -151,7 +153,8 @@ class MainActivity : Activity() {
         am.registerAudioDeviceCallback(deviceCallback, null)
 
         micGranted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        engine.start(micGranted)
+        inputMode = prefs.getString("inputMode", MODE_MIC) ?: MODE_MIC
+        engine.start(prepareInput())
         if (!micGranted) requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
 
         if (!prefs.getBoolean("manualShown", false)) {
@@ -168,6 +171,62 @@ class MainActivity : Activity() {
 
     private fun inputs(): List<AudioDeviceInfo> =
         audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS).filter { it.type in inputTypes }
+
+    /** Entrée voulue : micro ou USB, jamais l'un à la place de l'autre. MODE_OTHER = casque filaire / Bluetooth. */
+    private var inputMode = MODE_MIC
+
+    private fun isUsb(d: AudioDeviceInfo) = d.type == AudioDeviceInfo.TYPE_USB_DEVICE ||
+        d.type == AudioDeviceInfo.TYPE_USB_HEADSET || d.type == AudioDeviceInfo.TYPE_USB_ACCESSORY
+
+    private fun usbInput(): AudioDeviceInfo? = inputs().firstOrNull { isUsb(it) }
+
+    private fun selectMode(mode: String) {
+        inputMode = mode
+        // un casque n'est pas mémorisé : il ne sera peut-être plus là au prochain lancement
+        if (mode != MODE_OTHER) getPreferences(MODE_PRIVATE).edit().putString("inputMode", mode).apply()
+    }
+
+    /** Règle l'appareil d'entrée selon le mode. false = démarrer sans entrée (USB choisi mais absent). */
+    private fun prepareInput(): Boolean {
+        engine.requireUsb = false
+        if (!micGranted || engine.capturingSystem) return micGranted
+        if (inputMode == MODE_OTHER && engine.preferredInput == null) inputMode = MODE_MIC   // après une capture
+        when (inputMode) {
+            MODE_USB -> {
+                engine.requireUsb = true
+                engine.preferredInput = usbInput()
+                return engine.preferredInput != null
+            }
+            MODE_MIC -> engine.preferredInput = inputs().firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC }
+        }
+        return true
+    }
+
+    /** Ce qu'Android voit sur le port USB, même quand il n'en fait pas une entrée audio. */
+    private fun usbReport(): String {
+        val devs = try { (getSystemService(USB_SERVICE) as? UsbManager)?.deviceList?.values?.toList() } catch (_: Exception) { null }.orEmpty()
+        if (devs.isEmpty()) return "USB : Android ne voit aucun appareil (câble de charge seule, ou « USB contrôlé par » à passer sur ce téléphone)"
+        return devs.joinToString("\n") { d ->
+            var audioIn = false; var audioOut = false; var midi = false
+            for (i in 0 until d.interfaceCount) {
+                val itf = d.getInterface(i)
+                if (itf.interfaceClass != UsbConstants.USB_CLASS_AUDIO) continue
+                if (itf.interfaceSubclass == 3) midi = true
+                if (itf.interfaceSubclass != 2 || itf.endpointCount == 0) continue
+                // une sortie peut avoir un canal de retour « IN » : elle reste une sortie
+                val hasOut = (0 until itf.endpointCount).any { itf.getEndpoint(it).direction == UsbConstants.USB_DIR_OUT }
+                if (hasOut) audioOut = true else audioIn = true
+            }
+            val what = when {
+                audioIn && usbInput() == null -> "propose une entrée audio, mais Android ne l'a pas activée"
+                audioIn -> "entrée audio" + if (audioOut) " et sortie" else ""
+                audioOut -> "sortie audio seulement, pas d'entrée"
+                midi -> "MIDI seulement, pas d'audio"
+                else -> "pas d'audio"
+            }
+            "USB : ${d.productName?.trim() ?: "appareil sans nom"} — $what"
+        }
+    }
 
     private fun describe(d: AudioDeviceInfo): String {
         val kind = when (d.type) {
@@ -203,28 +262,33 @@ class MainActivity : Activity() {
             engine.radioOn -> "📻 Radio"
             !micGranted -> "🎙 off"
             engine.capturingSystem -> "🔊 Tél."
+            inputMode == MODE_USB && (engine.preferredInput == null || engine.inputMuted) -> "🎙 USB ✕"
             else -> shortLabel(engine.activeInput ?: engine.preferredInput)
         }
-        inputBtn.on = engine.preferredInput != null || engine.capturingSystem || engine.radioOn
+        inputBtn.on = inputMode != MODE_MIC || engine.capturingSystem || engine.radioOn
     }
 
     private fun restartAudio() {
         val wasRec = engine.recordEnabled
         engine.recordEnabled = false
-        engine.restart(micGranted)
+        engine.restart(prepareInput())
+        refreshInputLabel()
         if (wasRec) { recBtn.on = false; toast("Entrée changée : enregistrement interrompu") }
     }
 
     private fun chooseInput() {
-        val devs = if (micGranted) inputs() else emptyList()
-        val labels = listOf("Automatique (USB si branché, sinon micro)") + devs.map { describe(it) } +
-            "Son du téléphone (autres apps)" + "Radio web…"
+        val usb = if (micGranted) usbInput() else null
+        val others = if (micGranted) inputs().filter { !isUsb(it) && it.type != AudioDeviceInfo.TYPE_BUILTIN_MIC } else emptyList()
+        val labels = listOf("Micro du téléphone", usb?.let { describe(it) } ?: "USB — aucune entrée trouvée") +
+            others.map { describe(it) } + "Son du téléphone (autres apps)" + "Radio web…"
         val captureIdx = labels.size - 2
         val radioIdx = labels.size - 1
         val current = when {
             engine.radioOn -> radioIdx
             engine.capturingSystem -> captureIdx
-            else -> engine.preferredInput?.let { p -> devs.indexOfFirst { it.id == p.id } + 1 } ?: 0
+            inputMode == MODE_USB -> 1
+            inputMode == MODE_OTHER -> others.indexOfFirst { it.id == engine.preferredInput?.id }.let { if (it < 0) -1 else it + 2 }
+            else -> 0
         }
         // diagnostic de l'entrée active : fréquence, taille des paquets, réserve, trous
         val sr = engine.sampleRate
@@ -235,7 +299,7 @@ class MainActivity : Activity() {
             "${"%.1f".format(sr / 1000.0)} kHz · paquets ${engine.inputBurstFrames * 1000 / sr} ms · réserve ${engine.inputDelayFrames * 1000 / sr} ms · trous ${engine.inputGlitches}"
         else ""
         val title = TextView(this).apply {
-            text = if (diag.isEmpty()) "Entrée audio" else "Entrée audio\n$diag"
+            text = listOf("Entrée audio", diag, usbReport()).filter { it.isNotEmpty() }.joinToString("\n")
             setTextColor(Ui.TEXT); textSize = 15f; setPadding(dp(22), dp(18), dp(22), dp(6))
         }
         AlertDialog.Builder(this).setCustomTitle(title)
@@ -246,7 +310,11 @@ class MainActivity : Activity() {
                 if (!micGranted) { requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1); return@setSingleChoiceItems }
                 if (i == captureIdx) { startSystemCapture(); return@setSingleChoiceItems }
                 stopSystemCapture(restart = false)
-                engine.preferredInput = if (i == 0) null else devs[i - 1]
+                when (i) {
+                    0 -> selectMode(MODE_MIC)
+                    1 -> selectMode(MODE_USB)
+                    else -> { selectMode(MODE_OTHER); engine.preferredInput = others[i - 2] }
+                }
                 restartAudio()
             }.setNegativeButton("Annuler", null).show()
     }
@@ -279,7 +347,7 @@ class MainActivity : Activity() {
                 if (engine.captureProjection != null) {
                     engine.captureProjection = null
                     restartAudio(); refreshInputLabel()
-                    toast("Capture arrêtée : retour au micro / USB")
+                    toast("Capture arrêtée : retour à l'entrée précédente")
                 }
             }
         }
@@ -304,21 +372,18 @@ class MainActivity : Activity() {
             // Android rappelle une première fois avec les appareils déjà présents : on l'ignore
             if (!initialDevicesSeen) { initialDevicesSeen = true; return }
             if (!micGranted || !::recBtn.isInitialized) return
-            val newInput = added.firstOrNull { it.isSource && it.type in inputTypes && it.type != AudioDeviceInfo.TYPE_BUILTIN_MIC }
-            if (newInput != null && engine.preferredInput == null && !engine.capturingSystem) {
-                restartAudio()
-                toast("Entrée : ${describe(newInput)}")
-            }
+            val usb = added.firstOrNull { it.isSource && isUsb(it) } ?: return
+            if (engine.capturingSystem) return
+            if (inputMode == MODE_USB) { restartAudio(); toast("Entrée : ${describe(usb)}") }
+            else toast("USB branché : touche 🎙 pour le choisir comme entrée")
         }
         override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) {
             if (!micGranted || !::recBtn.isInitialized || engine.capturingSystem) return
-            val pref = engine.preferredInput
-            val activeGone = removed.any { it.id == engine.activeInput?.id }
-            if (pref != null && removed.any { it.id == pref.id }) engine.preferredInput = null
-            if (activeGone || (pref != null && engine.preferredInput == null)) {
-                restartAudio()
-                toast("Entrée débranchée : retour en automatique")
-            }
+            val pref = engine.preferredInput ?: return
+            if (removed.none { it.id == pref.id }) return
+            if (inputMode == MODE_OTHER) selectMode(MODE_MIC)
+            restartAudio()
+            toast(if (inputMode == MODE_USB) "USB débranché : plus d'entrée" else "Entrée débranchée : retour au micro")
         }
     }
 
@@ -327,7 +392,7 @@ class MainActivity : Activity() {
         if (requestCode != 1) return
         val ok = grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
         micGranted = ok
-        engine.restart(ok)
+        engine.restart(prepareInput())
         refreshInputLabel()
         if (!ok) toast("Sans le micro, seule la lecture et l'import fonctionnent.")
     }
@@ -599,7 +664,7 @@ class MainActivity : Activity() {
         }
         playBtn = tb(Icons.Id.PLAY) { engine.playing = !engine.playing }
         recBtn = tb(Icons.Id.REC, Ui.RED) {
-            if (!engine.inputAvailable && !engine.resample && !engine.radioOn) { toast("Micro indisponible (permission ?)"); return@tb }
+            if (!engine.inputAvailable && !engine.resample && !engine.radioOn) { toast(if (micGranted && inputMode == MODE_USB) "Aucune entrée USB : touche 🎙 pour voir pourquoi" else "Micro indisponible (permission ?)"); return@tb }
             if (engine.trackArmed.none { a -> a }) { toast("Arme au moins une piste (onglet MIX)"); return@tb }
             engine.recordEnabled = !engine.recordEnabled; it.on = engine.recordEnabled
         }
@@ -1574,7 +1639,12 @@ class MainActivity : Activity() {
             .setNegativeButton("Annuler", null).show()
     }
 
-    companion object { private const val REQ_CAPTURE = 77 }
+    companion object {
+        private const val REQ_CAPTURE = 77
+        private const val MODE_MIC = "mic"
+        private const val MODE_USB = "usb"
+        private const val MODE_OTHER = "other"
+    }
 
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
 }

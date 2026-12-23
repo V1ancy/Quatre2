@@ -253,10 +253,14 @@ class Engine(val sampleRate: Int, private val blockFrames: Int, private val unpr
         private set
     var inputChannels = 0
         private set
-    /** Entrée choisie par l'utilisateur (null = automatique : Android prend l'USB si présent). */
+    /** Entrée choisie par l'utilisateur (null = aucune en particulier). */
     @Volatile var preferredInput: AudioDeviceInfo? = null
     /** Entrée réellement utilisée, connue une fois l'enregistreur démarré. */
     @Volatile var activeInput: AudioDeviceInfo? = null
+        private set
+    /** USB exigé : si Android branche quand même le micro, on coupe l'entrée plutôt que d'enregistrer la pièce. */
+    @Volatile var requireUsb = false
+    @Volatile var inputMuted = false
         private set
     @Volatile var onInputRouted: (() -> Unit)? = null
     /** Retrouve un AudioDeviceInfo à partir de son id (fourni par l'activité). */
@@ -395,6 +399,7 @@ class Engine(val sampleRate: Int, private val blockFrames: Int, private val unpr
         rec?.startRecording()
         activeInput = if (native) (if (hasInput) deviceResolver?.invoke(NativeAudio.info(NativeAudio.IN_DEVICE)) ?: preferredInput else null)
                       else rec?.routedDevice
+        inputMuted = requireUsb && activeInput?.type == AudioDeviceInfo.TYPE_BUILTIN_MIC
         onInputRouted?.invoke()
         // latence adaptative : on part bas, et on agrandit le tampon à chaque sous-alimentation
         val burst = if (native) max(32, NativeAudio.info(NativeAudio.BURST)) else blockFrames
@@ -454,7 +459,7 @@ class Engine(val sampleRate: Int, private val blockFrames: Int, private val unpr
                           else rec!!.read(inRaw, 0, inRaw.size, AudioRecord.READ_NON_BLOCKING)
                 var i = 0
                 while (i + inCh - 1 < got) {
-                    val l = inRaw[i]; val r = if (inCh == 2) inRaw[i + 1] else l
+                    val l = if (inputMuted) 0f else inRaw[i]; val r = if (inputMuted) 0f else if (inCh == 2) inRaw[i + 1] else l
                     if (fifoCount == fifoCap) { fifoRead = (fifoRead + 1) % fifoCap; fifoCount-- }
                     val w = (fifoRead + fifoCount) % fifoCap
                     fifo[w * 2] = l; fifo[w * 2 + 1] = r; fifoCount++
